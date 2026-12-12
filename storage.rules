@@ -1,0 +1,45 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function memberPath() {
+      return /databases/(default)/documents/members/$(request.auth.token.email.lower());
+    }
+    function isMember() {
+      return request.auth != null && firestore.exists(memberPath());
+    }
+    function canEdit() {
+      return request.auth != null
+        && firestore.exists(memberPath())
+        && firestore.get(memberPath()).data.role in ['owner', 'editor'];
+    }
+
+    match /notes/{lessonId}/{noteId}/{fileName} {
+      allow read: if isMember();
+      // Clients write the PDF or image and a thumbnail rendered in the browser.
+      allow create: if canEdit() && (
+        (fileName == 'file.pdf'
+          && request.resource.contentType == 'application/pdf'
+          && request.resource.size < 50 * 1024 * 1024)
+        || (fileName.matches('file[.][A-Za-z0-9]+')
+          && request.resource.contentType.matches('image/.*')
+          && request.resource.size < 25 * 1024 * 1024)
+        || (fileName == 'thumb.jpg'
+          && request.resource.contentType == 'image/jpeg'
+          && request.resource.size < 2 * 1024 * 1024));
+      allow delete: if canEdit();
+    }
+
+    match /videos/{lessonId}/{videoId}/{fileName} {
+      // Members can watch. Originals sit in Archive storage, where every download is billed,
+      // so only editors can fetch them.
+      allow read: if isMember() && (!fileName.matches('original[.].*') || canEdit());
+      // Clients only upload originals; playback.mp4 and thumb.jpg are written by processVideo.
+      allow create: if canEdit()
+        && fileName.matches('original[.][A-Za-z0-9]+')
+        && request.resource.size < 4 * 1024 * 1024 * 1024
+        && request.resource.contentType.matches('video/.*');
+      allow delete: if canEdit();
+    }
+  }
+}
